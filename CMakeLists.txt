@@ -7,10 +7,11 @@ FetchContent_Declare(JUCE GIT_REPOSITORY https://github.com/juce-framework/JUCE.
 FetchContent_MakeAvailable(JUCE)
 juce_add_plugin(VenusOneVox
   COMPANY_NAME "dbmiguel" PLUGIN_MANUFACTURER_CODE Dbmg PLUGIN_CODE Vovx
-  PRODUCT_NAME "VENUS ONE VOX" FORMATS VST3 AAX
-  VST3_CATEGORIES Fx Dynamics AAX_CATEGORY Dynamics
+  PRODUCT_NAME "VENUS ONE VOX" FORMATS VST3
+  VST3_CATEGORIES Fx Dynamics
   BUNDLE_ID com.dbmiguel.venusonevox)
 target_sources(VenusOneVox PRIVATE Source/Plugin.cpp)
+juce_add_binary_data(Skin SOURCES Source/skin.png)
 target_compile_definitions(VenusOneVox PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
-target_link_libraries(VenusOneVox PRIVATE juce::juce_audio_utils juce::juce_dsp
+target_link_libraries(VenusOneVox PRIVATE Skin juce::juce_audio_utils juce::juce_dsp
   PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_lto_flags)
