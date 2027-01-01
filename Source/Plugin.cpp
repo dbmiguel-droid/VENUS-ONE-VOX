@@ -339,25 +339,24 @@ public:
         patch (g, { 210, 662, 54, 27 }, 0xff0f2038);
         pill (g, { 212, 665, 48, 22 }, p.v ("look") > 0.5f);
 
-        patch (g, { 345, 612, 245, 82 }, 0xff10213a);
+        
         text (g, "IN", { 351, 572, 60, 22 }, 0); text (g, "DRIVE", { 428, 580, 70, 22 }, 0); text (g, "OUT", { 521, 572, 60, 22 }, 0);
         vu (g, { 368, 327, 200, 108 }, (p.preLevel + 40) / 40, "OUTPUT");
         vu (g, { 630, 325, 200, 108 }, 1 - p.grComp / 20, "GAIN RED.");
 
-        patch (g, { 618, 562, 226, 50 }, 0xffaeb2b8);
+        
         g.setColour (Colours::black); g.setFont (FontOptions (17.0f));
         g.drawText ("Peak Red. " + String (p.v ("cPeak"), 0), 618, 565, 116, 40, Justification::centred);
         g.drawText ("Gain " + String (p.v ("cGain"), 1), 736, 565, 100, 40, Justification::centred);
-        choice (g, { 642, 647, 90, 34 }, "Limit", p.v ("limit") > 0.5f, 0xffe8a830);
-        choice (g, { 732, 647, 92, 34 }, "Compress", p.v ("limit") < 0.5f, 0xffe8a830);
+                segment (g, { 640, 646, 188, 36 }, "Limit", "Compress", p.v ("limit") < 0.5f, 0xffe8a830);
 
         const char* eq[] = { "Low Boost", "High Boost", "Low Atten", "High Atten" };
         for (int i = 0; i < 4; ++i)
         {
-            const int cx = i % 2 ? 1081 : 941, y = i < 2 ? 418 : 568;
-            text (g, eq[i], { cx - 66, y, 132, i < 2 ? 42 : 30 }, 0xff143a60);
+            const int cx = i % 2 ? 1081 : 941, y = i < 2 ? 430 : 570;
+            text (g, eq[i], { cx - 66, y, 132, 30 }, 0);
         }
-        patch (g, { 882, 598, 258, 82 }, 0xff143a60);
+        
 
         // de-esser: curva en vivo
         patch (g, { 1224, 330, 196, 106 }, 0xff08101f);
@@ -367,8 +366,7 @@ public:
         text (g, "Freq " + String (p.v ("dFreq"), 0) + " Hz", { 1215, 463, 214, 20 }, 0xff0b1730);
         text (g, String (p.v ("dThr"), 1) + " dB", { 1200, 592, 96, 26 }, 0xff10213a);
         text (g, String (roundToInt (p.v ("dAmt"))) + "%", { 1330, 592, 90, 26 }, 0xff10213a);
-        choice (g, { 1212, 648, 100, 34 }, "Wide", p.v ("split") < 0.5f, 0xff1670b0);
-        choice (g, { 1312, 648, 100, 34 }, "Split", p.v ("split") > 0.5f, 0xff1670b0);
+                segment (g, { 1210, 647, 204, 36 }, "Wide", "Split", p.v ("split") > 0.5f, 0xff1670b0);
 
         patch (g, { 1565, 342, 22, 200 }, 0xff08101f);
         const float h = jlimit (0.0f, 1.0f, (jmax (shownL, shownR) + 30) / 30) * 196;
@@ -391,10 +389,18 @@ private:
     static void patch (Graphics& g, Rectangle<int> r, uint32 col) { g.setColour (Colour (col)); g.fillRoundedRectangle (r.toFloat(), 5); }
     static void text (Graphics& g, const String& s, Rectangle<int> r, uint32 back)
     {
-        if (back != 0) patch (g, r, back);
+        if (back != 0) { g.setColour (Colour (back)); g.fillRoundedRectangle (r.toFloat(), r.getHeight() * 0.5f); }
         g.setColour (Colours::white); g.setFont (FontOptions (18.0f)); g.drawText (s, r, Justification::centred);
     }
-    static void choice (Graphics& g, Rectangle<int> r, const String& s, bool sel, uint32 col) { text (g, s, r, sel ? col : 0xff0d1a2e); }
+    static void segment (Graphics& g, Rectangle<int> r, const String& left, const String& right, bool rightOn, uint32 col)
+    {
+        g.setColour (Colour (0xff0d1a2e)); g.fillRoundedRectangle (r.toFloat(), r.getHeight() * 0.5f);
+        auto half = r.withWidth (r.getWidth() / 2).translated (rightOn ? r.getWidth() / 2 : 0, 0).reduced (3);
+        g.setColour (Colour (col)); g.fillRoundedRectangle (half.toFloat(), half.getHeight() * 0.5f);
+        g.setColour (Colours::white); g.setFont (FontOptions (18.0f));
+        g.drawText (left, r.withWidth (r.getWidth() / 2), Justification::centred);
+        g.drawText (right, r.withTrimmedLeft (r.getWidth() / 2), Justification::centred);
+    }
     static void pill (Graphics& g, Rectangle<float> r, bool on)
     {
         g.setColour (Colour (on ? 0xff25b8ff : 0xff39414e)); g.fillRoundedRectangle (r, 11);
