@@ -1,0 +1,16 @@
+cmake_minimum_required(VERSION 3.22)
+project(VenusOneVox VERSION 1.0.0)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+include(FetchContent)
+FetchContent_Declare(JUCE GIT_REPOSITORY https://github.com/juce-framework/JUCE.git GIT_TAG 8.0.4 GIT_SHALLOW TRUE)
+FetchContent_MakeAvailable(JUCE)
+juce_add_plugin(VenusOneVox
+  COMPANY_NAME "dbmiguel" PLUGIN_MANUFACTURER_CODE Dbmg PLUGIN_CODE Vovx
+  PRODUCT_NAME "VENUS ONE VOX" FORMATS VST3 AAX
+  VST3_CATEGORIES Fx Dynamics AAX_CATEGORY Dynamics
+  BUNDLE_ID com.dbmiguel.venusonevox)
+target_sources(VenusOneVox PRIVATE Source/Plugin.cpp)
+target_compile_definitions(VenusOneVox PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
+target_link_libraries(VenusOneVox PRIVATE juce::juce_audio_utils juce::juce_dsp
+  PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_lto_flags)
