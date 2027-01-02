@@ -454,8 +454,8 @@ public:
             const float fx = 1040 + (p.v ("dFreq") - 2000) / 10000 * 166, dip = 326 + p.grDess * 4.5f;
             Path c; c.startNewSubPath (1040, 326); c.quadraticTo (fx - 12, 326, fx, dip); c.quadraticTo (fx + 12, 326, 1206, 326);
             g.setColour (Colour (0xff25c8ff)); g.strokePath (c, PathStrokeType (2.5f)); g.fillEllipse (fx - 6, dip - 6, 12, 12);
-            box (g, { 1040, 386, 166, 26 }, "< " + String (roundToInt (p.v ("dFreq"))) + " Hz >", 0);
-            box (g, { 1040, 354, 166, 22 }, "GR " + String (p.grDess.load(), 1) + " dB", 0);
+            box (g, { 1118, 394, 88, 22 }, String (roundToInt (p.v ("dFreq"))) + " Hz", 0);
+            box (g, { 1040, 394, 76, 22 }, "GR " + String (p.grDess.load(), 0), 0);
             box (g, { 1012, 570, 90, 28 }, num ("dThr") + " dB", 0xff10213a); box (g, { 1124, 570, 88, 28 }, pct ("dAmt"), 0xff10213a);
             segment (g, { 1024, 625, 176, 42 }, "Wide", "Split", p.v ("split") > 0.5f, 0xff1670b0);
         }
@@ -549,8 +549,12 @@ public:
         g.setGradientFill (ColourGradient (Colour (0xffffc24a).withAlpha (0.85f * glow), 858, 80,
                                            Colours::transparentBlack, 858 + 90 + 230 * glow, 80, true));
         g.fillEllipse (538, -240, 640, 640);
-        g.setOpacity (0.7f); g.drawImage (skin, 822, 30, 72, 122, 822, 30, 72, 122); g.setOpacity (1.0f);
-        g.setColour (Colours::black.withAlpha (0.55f * (1 - glow))); g.fillEllipse (818, 25, 80, 100);
+        {   // redibuja solo la silueta del bulbo, sin recuadro
+            Graphics::ScopedSaveState save (g);
+            Path bulb; bulb.addEllipse (826, 27, 64, 80); bulb.addRoundedRectangle (841, 96, 34, 44, 6);
+            g.reduceClipRegion (bulb); g.setOpacity (0.7f); g.drawImageAt (skin, 0, 0);
+        }
+        g.setColour (Colours::black.withAlpha (0.45f * (1 - glow))); g.fillEllipse (826, 27, 64, 80);
         segment (g, { 562, 52, 184, 62 }, "ON", "OFF", p.v ("power") < 0.5f, 0xff22b8f0);
         const auto order = p.getOrder();
         if (solo >= 0)
