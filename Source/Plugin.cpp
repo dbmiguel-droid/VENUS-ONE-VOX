@@ -13,14 +13,14 @@ static const Knob knobs[] = {
  {"lBoost","Low Boost",0,10,0,3}, {"lCut","Low Atten",0,10,0,3},
  {"hBoost","High Boost",0,10,0,3}, {"hCut","High Atten",0,10,0,3},
  {"dThr","Threshold",-50,0,-28,4}, {"dAmt","Amount",0,100,50,4}, {"dFreq","Freq",2000,12000,6500,4},
- {"iAmt","Inflate",0,100,50,5}, {"iCurve","Curve",-50,50,0,5}};
-static const char* moduleNames[] = {"Clean Audio","Preamp 73","Compressor 2A","EQ 1A","De-Esser","Power"};
+ {"iAmt","Inflate",0,100,50,5}, {"iCurve","Curve",-50,50,0,5}, {"aMid","Mid Air",0,100,35,6}, {"aHigh","High Air",0,100,35,6}};
+static const char* moduleNames[] = {"Clean Audio","Preamp 73","Compressor 2A","EQ 1A","De-Esser","Power","Fresh Air"};
 static const float lowFreqs[] = {20,30,60,100}, highFreqs[] = {3000,4000,5000,8000,10000,12000,16000};
 
 static AudioProcessorValueTreeState::ParameterLayout layout()
 {
     AudioProcessorValueTreeState::ParameterLayout l;
-    for (int i = 0; i < 6; ++i)
+    for (int i = 0; i < 7; ++i)
         l.add (std::make_unique<AudioParameterBool> (ParameterID {"on" + String (i), 1}, String (moduleNames[i]) + " On", true));
     for (auto& k : knobs)
         l.add (std::make_unique<AudioParameterFloat> (ParameterID {k.id, 1}, String (moduleNames[k.module]) + " " + k.name,
@@ -30,6 +30,8 @@ static AudioProcessorValueTreeState::ParameterLayout layout()
     l.add (std::make_unique<AudioParameterBool> (ParameterID {"look",1}, "Lookahead", true));
     l.add (std::make_unique<AudioParameterBool> (ParameterID {"limit",1}, "Limit", false));
     l.add (std::make_unique<AudioParameterBool> (ParameterID {"split",1}, "Split", true));
+    l.add (std::make_unique<AudioParameterBool> (ParameterID {"power",1}, "Plugin On", true));
+    l.add (std::make_unique<AudioParameterBool> (ParameterID {"dyn",1}, "Air Dynamic", false));
     return l;
 }
 
@@ -39,7 +41,11 @@ public:
     AudioProcessorValueTreeState state { *this, nullptr, "VOX", layout() };
     std::atomic<float> grGate {0}, grComp {0}, grDess {0}, preLevel {-60}, outL {-60}, outR {-60};
 
-    Proc() : AudioProcessor (BusesProperties().withInput ("In", AudioChannelSet::stereo()).withOutput ("Out", AudioChannelSet::stereo())) {}
+    std::atomic<int> order {0};   // 3 bits por posicion
+    static int pack (const String& t) { int c = 0; for (int i = 0; i < 7; ++i) c |= (t[i] - '0') << (3 * i); return c; }
+    void setOrder (const String& t) { state.state.setProperty ("order", t, nullptr); order = pack (t); }
+    String getOrder() const { String t; for (int i = 0; i < 7; ++i) t << ((order.load() >> (3 * i)) & 7); return t; }
+    Proc() : AudioProcessor (BusesProperties().withInput ("In", AudioChannelSet::stereo()).withOutput ("Out", AudioChannelSet::stereo())) { order = pack ("0123465"); }
     float v (const String& id) const { return state.getRawParameterValue (id)->load(); }
 
     bool isBusesLayoutSupported (const BusesLayout& b) const override
@@ -68,7 +74,9 @@ public:
             dcX[c] = dcY[c] = 0;
         }
         side.coefficients = new dsp::IIR::Coefficients<float> (Coef::makeBandPass (fs, 6500.0f, 1.2f)); side.reset();
-        for (int i = 0; i < 6; ++i) mix[i] = v ("on" + String (i));
+        for (int i = 0; i < 7; ++i) mix[i] = v ("on" + String (i)) * v ("power");
+        for (auto& a : air) for (auto& z : a) z = 0;
+        airEnv = 0;
         gateEnv = compEnv = dessEnv = slow = 0; gateGain = 1; hold = 0;
     }
     void releaseResources() override {}
@@ -99,7 +107,7 @@ public:
     void getStateInformation (MemoryBlock& d) override { if (auto x = state.copyState().createXml()) copyXmlToBinary (*x, d); }
     void setStateInformation (const void* d, int s) override
     {
-        if (auto x = getXmlFromBinary (d, s)) state.replaceState (ValueTree::fromXml (*x));
+        if (auto x = getXmlFromBinary (d, s)) { state.replaceState (ValueTree::fromXml (*x)); order = pack (state.state.getProperty ("order", "0123465").toString()); }
     }
 
 private:
@@ -108,7 +116,7 @@ private:
     dsp::DelayLine<float, dsp::DelayLineInterpolationTypes::None> delay;
     dsp::LinkwitzRileyFilter<float> split;
     dsp::IIR::Filter<float> f[2][7], side;
-    float mix[6] {}, dcX[2] {}, dcY[2] {}, gateEnv = 0, gateGain = 1, compEnv = 0, slow = 0, dessEnv = 0;
+    float air[2][2] {}, airEnv = 0, mix[7] {}, dcX[2] {}, dcY[2] {}, gateEnv = 0, gateGain = 1, compEnv = 0, slow = 0, dessEnv = 0;
 
     float tc (float ms) const { return std::exp (-1.0f / (0.001f * ms * (float) fs)); }
 
@@ -131,16 +139,22 @@ private:
     void chain (AudioBuffer<float>& b)
     {
         const int n = b.getNumSamples();
-        float from[6], to[6];
-        for (int i = 0; i < 6; ++i)
+        float from[7], to[7];
+        for (int i = 0; i < 7; ++i)
         {
             from[i] = mix[i];
-            const float target = v ("on" + String (i)), step = (float) n / (float) (fs * 0.02);
+            const float target = v ("on" + String (i)) * v ("power"), step = (float) n / (float) (fs * 0.02);
             to[i] = mix[i] = jlimit (mix[i] - step, mix[i] + step, target);
         }
         auto at = [&] (int m, int s) { return from[m] + (to[m] - from[m]) * (float) s / (float) n; };
 
-        // 1. Gate / expander suave (+ lookahead)
+        const int code = order.load();
+        for (int slot = 0; slot < 7; ++slot)
+        switch ((code >> (3 * slot)) & 7)
+        {
+        case 0:
+        {
+// 1. Gate / expander suave (+ lookahead)
         const float thr = v ("gThr"), range = v ("gRange"), ga = tc (1.0f), gr = tc (150.0f), er = tc (40.0f);
         const bool ahead = v ("look") > 0.5f;
         float maxGate = 0;
@@ -165,8 +179,11 @@ private:
             for (int c = 0; c < ch; ++c) b.setSample (c, s, d[c] * gain);
         }
         grGate = maxGate;
-
-        const float pIn = Decibels::decibelsToGain (v ("pIn"));
+        }
+        break;
+        case 1:
+        {
+const float pIn = Decibels::decibelsToGain (v ("pIn"));
         for (int c = 0; c < ch; ++c)
             for (int i = 0; i < n; ++i) b.setSample (c, i, b.getSample (c, i) * (1.0f + at (1, i) * (pIn - 1.0f)));
 
@@ -187,8 +204,11 @@ private:
             }
         }
         preLevel = Decibels::gainToDecibels (b.getMagnitude (0, n), -60.0f);
-
-        // 3. Compresor optico estilo LA-2A (release en dos etapas)
+        }
+        break;
+        case 2:
+        {
+// 3. Compresor optico estilo LA-2A (release en dos etapas)
         const bool lim = v ("limit") > 0.5f;
         const float cThr = -v ("cPeak") * 0.45f - 3.0f, slope = lim ? 0.92f : 0.68f, knee = lim ? 4.0f : 12.0f;
         const float ca = tc (10.0f), fast = tc (60.0f), sa = tc (400.0f), sr = tc (2000.0f);
@@ -208,8 +228,11 @@ private:
             for (int c = 0; c < ch; ++c) b.setSample (c, s, b.getSample (c, s) * (1.0f + at (2, s) * (gain - 1.0f)));
         }
         grComp = maxComp;
-
-        // 4. EQ estilo Pultec
+        }
+        break;
+        case 3:
+        {
+// 4. EQ estilo Pultec
         for (int c = 0; c < ch; ++c)
         {
             auto* d = b.getWritePointer (c);
@@ -220,8 +243,11 @@ private:
                 d[s] = x + at (3, s) * (y - x);
             }
         }
-
-        // 5. De-esser (Wide / Split)
+        }
+        break;
+        case 4:
+        {
+// 5. De-esser (Wide / Split)
         const bool isSplit = v ("split") > 0.5f;
         const float dThr = v ("dThr"), amt = v ("dAmt") / 100.0f, da = tc (0.5f), dr = tc (60.0f);
         float maxDess = 0;
@@ -243,8 +269,11 @@ private:
             }
         }
         grDess = maxDess;
-
-        // 6. Power: curva estilo Inflator
+        }
+        break;
+        case 5:
+        {
+// 6. Power: curva estilo Inflator
         const float k = v ("iCurve"), A = 1.0f + (k + 50) / 100, B = -k / 50, C = (k - 50) / 100,
                     D = 0.0625f - k / 400 + k * k / 40000, wet = v ("iAmt") / 100;
         shape (*osInf, b, from[5], to[5], [&] (float x)
@@ -253,6 +282,32 @@ private:
             const float y = A * a + B * a2 + C * a3 - D * (a2 - 2 * a3 + a2 * a2);
             return x + wet * (std::copysign (y, in) - x);
         });
+        }
+        break;
+        case 6:
+        {
+            const bool dyn = v ("dyn") > 0.5f;
+            const float mid = v ("aMid") / 100, high = v ("aHigh") / 100, envC = tc (30.0f);
+            const float k1 = 1 - std::exp (-MathConstants<float>::twoPi * 3000.0f / (float) fs);
+            const float k2 = 1 - std::exp (-MathConstants<float>::twoPi * jmin (9000.0f, (float) fs * 0.4f) / (float) fs);
+            for (int s = 0; s < n; ++s)
+            {
+                float peak = 0, add[2] {};
+                for (int c = 0; c < ch; ++c)
+                {
+                    const float x = b.getSample (c, s);
+                    air[c][0] += k1 * (x - air[c][0]); air[c][1] += k2 * (x - air[c][1]);
+                    const float m = x - air[c][0], h = x - air[c][1];
+                    add[c] = mid * (0.6f * m + 0.25f * std::tanh (3 * m) * std::abs (m)) + high * (1.2f * h + 0.5f * h * std::abs (h));
+                    peak = jmax (peak, std::abs (h));
+                }
+                airEnv = peak + envC * (airEnv - peak);
+                const float g = dyn ? jlimit (0.5f, 2.2f, 0.08f / (airEnv + 0.025f)) : 1.0f;
+                for (int c = 0; c < ch; ++c) b.setSample (c, s, b.getSample (c, s) + at (6, s) * g * add[c]);
+            }
+        }
+        break;
+        }
 
         outL = Decibels::gainToDecibels (b.getMagnitude (0, 0, n), -60.0f);
         outR = Decibels::gainToDecibels (b.getMagnitude (ch - 1, 0, n), -60.0f);
@@ -292,209 +347,256 @@ struct Look : LookAndFeel_V4
     }
 };
 
-// Todo se dibuja en coordenadas de la imagen (1672 x 941) y se escala
+// Coordenadas de la imagen (1672 x 941)
+static const int slotL[] = {27,286,531,754,990,1227,1465}, slotW[] = {259,245,223,236,237,233,182}; // por modulo: 0..4, Fresh Air, Power
+static int leftOf (int m)  { return m == 6 ? 1227 : m == 5 ? 1460 : slotL[m]; }
+static int widthOf (int m) { return m == 6 ? 233 : m == 5 ? 187 : slotW[m]; }
+static const int top = 246, tall = 452;
+
+static void box (Graphics& g, Rectangle<int> r, const String& s, uint32 back, uint32 fg = 0xffffffff)
+{
+    if (back != 0) { g.setColour (Colour (back)); g.fillRoundedRectangle (r.toFloat(), r.getHeight() * 0.5f); }
+    g.setColour (Colour (fg)); g.setFont (FontOptions (19.0f, Font::bold)); g.drawText (s, r, Justification::centred);
+}
+static void segment (Graphics& g, Rectangle<int> r, const String& a, const String& b, bool second, uint32 col)
+{
+    box (g, r, {}, 0xff0b1528);
+    box (g, r.withWidth (r.getWidth() / 2).translated (second ? r.getWidth() / 2 : 0, 0).reduced (3), {}, col);
+    box (g, r.withWidth (r.getWidth() / 2), a, 0);
+    box (g, r.withTrimmedLeft (r.getWidth() / 2), b, 0);
+}
+static void vu (Graphics& g, Rectangle<float> r, float value)
+{
+    g.setColour (Colour (0xfff8dcaa)); g.fillRoundedRectangle (r, 4);
+    const Point<float> c (r.getCentreX(), r.getBottom() + 22);
+    for (int i = 0; i <= 10; ++i)
+    {
+        g.setColour (i > 7 ? Colours::darkred : Colours::black);
+        g.drawLine ({ c.getPointOnCircumference (95, -0.8f + i * 0.16f), c.getPointOnCircumference (108, -0.8f + i * 0.16f) }, 2);
+    }
+    g.setColour (Colours::black);
+    const float a = -0.8f + 1.6f * jlimit (0.0f, 1.0f, value);
+    g.drawLine ({ c.getPointOnCircumference (26, a), c.getPointOnCircumference (108, a) }, 2.5f);
+}
+
+class Strip : public Component
+{
+public:
+    Strip (Proc& pr, Image& im, int module) : p (pr), skin (im), m (module)
+    {
+        const int px[] = { 68, 315, 560, 785, 1021, 1490, 1261 };
+        setSize (widthOf (m), tall);
+        click ("on" + String (m), { px[m] - 20, 256, 40, 40 });
+        switch (m)
+        {
+            case 0: knob ("gThr", 212, 444, 78); knob ("gRange", 212, 568, 76);
+                    slider ("gThr", { 92, 345, 40, 277 }, Slider::LinearVertical, true); click ("look", { 186, 646, 52, 28 }); break;
+            case 1: knob ("pIn", 329, 513, 62); knob ("pDrive", 407, 492, 98); knob ("pOut", 489, 513, 62); break;
+            case 2: knob ("cPeak", 595, 488, 74); knob ("cGain", 696, 488, 74); click ("limit", { 558, 622, 174, 40 }); break;
+            case 3: knob ("lBoost", 820, 363, 76); knob ("hBoost", 926, 363, 76); knob ("lCut", 820, 500, 76); knob ("hCut", 927, 500, 76);
+                    combo ("lFreq", { 778, 612, 90, 32 }); combo ("hFreq", { 882, 612, 90, 32 }); break;
+            case 4: knob ("dThr", 1056, 494, 72); knob ("dAmt", 1167, 494, 72);
+                    slider ("dFreq", { 1036, 422, 174, 26 }, Slider::LinearHorizontal, true); click ("split", { 1024, 625, 176, 42 }); break;
+            case 5: knob ("iAmt", 1569, 580, 72); slider ("iCurve", { 1522, 682, 96, 14 }, Slider::LinearHorizontal, false); break;
+            default: knob ("aMid", 1345, 489, 112); slider ("aHigh", { 1262, 666, 166, 20 }, Slider::LinearHorizontal, false);
+                    click ("dyn", { 1253, 617, 184, 42 }); break;
+        }
+    }
+
+    void paint (Graphics& g) override
+    {
+        const int L = leftOf (m);
+        g.drawImage (skin, 0, 0, getWidth(), tall, L, top, getWidth(), tall);
+        g.addTransform (AffineTransform::translation ((float) -L, (float) -top));
+        auto num = [this] (const char* id) { return String (p.v (id), 1); };
+        auto pct = [this] (const char* id) { return String (roundToInt (p.v (id))) + "%"; };
+        if (m == 0)
+        {
+            box (g, { 170, 484, 86, 28 }, num ("gThr") + " dB", 0xff0b1426);
+            box (g, { 170, 606, 86, 28 }, num ("gRange") + " dB", 0xff0b1426);
+            g.setColour (Colour (0xff08101f)); g.fillRect (94, 340, 36, 284);
+            const float y = 612 - (p.v ("gThr") + 80) / 80 * 255;
+            g.setColour (Colour (0xff25c8ff)); g.fillRoundedRectangle (104, y, 16, 622 - y, 7);
+            g.setColour (Colour (0xffd5dae0)); g.fillRoundedRectangle (96, y - 12, 32, 24, 5);
+            const bool on = p.v ("look") > 0.5f;
+            box (g, { 186, 646, 52, 28 }, {}, on ? 0xff25b8ff : 0xff39414e);
+            g.setColour (Colours::white); g.fillEllipse (on ? 214.0f : 188.0f, 649, 22, 22);
+        }
+        else if (m == 1)
+        {
+            vu (g, { 315, 312, 190, 100 }, (p.preLevel + 40) / 40);
+            box (g, { 300, 552, 58, 24 }, "IN", 0); box (g, { 370, 556, 74, 24 }, "DRIVE", 0); box (g, { 460, 552, 58, 24 }, "OUT", 0);
+        }
+        else if (m == 2)
+        {
+            vu (g, { 556, 312, 175, 100 }, 1 - p.grComp / 20);
+            box (g, { 545, 538, 104, 22 }, "Peak Red.", 0, 0xff101010); box (g, { 545, 562, 104, 22 }, String (roundToInt (p.v ("cPeak"))), 0, 0xff101010);
+            box (g, { 652, 538, 90, 22 }, "Gain", 0, 0xff101010); box (g, { 652, 562, 90, 22 }, num ("cGain"), 0, 0xff101010);
+            segment (g, { 558, 622, 174, 40 }, "Limit", "Comp", p.v ("limit") < 0.5f, 0xffd89018);
+        }
+        else if (m == 3)
+        {
+            const char* n[] = { "Low", "High", "Low Cut", "High Cut" };
+            for (int i = 0; i < 4; ++i) box (g, { i % 2 ? 877 : 772, i < 2 ? 410 : 546, 100, 26 }, n[i], 0);
+        }
+        else if (m == 4)
+        {
+            g.setColour (Colour (0xff08101f)); g.fillRect (1040, 320, 166, 98);
+            const float fx = 1040 + (p.v ("dFreq") - 2000) / 10000 * 166, dip = 326 + p.grDess * 4.5f;
+            Path c; c.startNewSubPath (1040, 326); c.quadraticTo (fx - 12, 326, fx, dip); c.quadraticTo (fx + 12, 326, 1206, 326);
+            g.setColour (Colour (0xff25c8ff)); g.strokePath (c, PathStrokeType (2.5f)); g.fillEllipse (fx - 6, dip - 6, 12, 12);
+            box (g, { 1036, 422, 174, 26 }, String (roundToInt (p.v ("dFreq"))) + " Hz", 0xff0b1730);
+            box (g, { 1012, 570, 90, 28 }, num ("dThr") + " dB", 0xff10213a); box (g, { 1124, 570, 88, 28 }, pct ("dAmt"), 0xff10213a);
+            segment (g, { 1024, 625, 176, 42 }, "Wide", "Split", p.v ("split") > 0.5f, 0xff1670b0);
+        }
+        else if (m == 5)
+        {
+            g.setColour (Colour (0xff08101f)); g.fillRect (1570, 335, 18, 192);
+            const float h = jlimit (0.0f, 1.0f, (p.outL + 30) / 30) * 190;
+            g.setColour (Colour (0xff35d0ff)); g.fillRect (1572.0f, 526 - h, 14.0f, h);
+            box (g, { 1532, 652, 76, 28 }, pct ("iAmt"), 0xff0b1426);
+        }
+        else
+        {
+            box (g, { 1302, 566, 88, 28 }, pct ("aMid"), 0xff0b1426);
+            segment (g, { 1253, 617, 184, 42 }, "Natural", "Dynamic", p.v ("dyn") > 0.5f, 0xff1670b0);
+            box (g, { 1270, 684, 150, 12 }, {}, 0);
+        }
+        if (p.v ("on" + String (m)) < 0.5f)
+        {
+            g.setColour (Colours::black.withAlpha (0.55f)); g.fillRect (L + 8, 300, getWidth() - 16, 392);
+        }
+    }
+    // arrastrar la cabecera para cambiar de sitio
+    void mouseDown (const MouseEvent& e) override { dragging = e.y < 55; if (dragging) toFront (false); startX = getX(); }
+    void mouseDrag (const MouseEvent& e) override { if (dragging) setTopLeftPosition (startX + e.getEventRelativeTo (getParentComponent()).getDistanceFromDragStartX(), getY()); }
+    void mouseUp (const MouseEvent&) override { if (dragging && onDrop) onDrop (m, getBounds().getCentreX()); }
+    std::function<void (int, int)> onDrop;
+
+private:
+    void knob (const char* id, int cx, int cy, int size) { slider (id, { cx - size / 2, cy - size / 2, size, size }, Slider::RotaryHorizontalVerticalDrag, false); }
+    void slider (const char* id, Rectangle<int> r, Slider::SliderStyle style, bool hidden)
+    {
+        auto* s = sliders.add (new Slider (style, Slider::NoTextBox));
+        if (hidden) s->setAlpha (0.0f);
+        s->setBounds (r.translated (-leftOf (m), -top)); addAndMakeVisible (s);
+        sa.add (new AudioProcessorValueTreeState::SliderAttachment (p.state, id, *s));
+    }
+    void click (const String& id, Rectangle<int> r)
+    {
+        auto* b = buttons.add (new TextButton());
+        b->setAlpha (0.0f); b->setBounds (r.translated (-leftOf (m), -top)); addAndMakeVisible (b);
+        b->onClick = [this, id] { auto* q = p.state.getParameter (id); q->setValueNotifyingHost (q->getValue() > 0.5f ? 0.0f : 1.0f); };
+    }
+    void combo (const String& id, Rectangle<int> r)
+    {
+        auto* c = combos.add (new ComboBox());
+        c->addItemList (static_cast<AudioParameterChoice*> (p.state.getParameter (id))->choices, 1);
+        c->setBounds (r.translated (-leftOf (m), -top)); addAndMakeVisible (c);
+        ca.add (new AudioProcessorValueTreeState::ComboBoxAttachment (p.state, id, *c));
+    }
+    Proc& p; Image& skin; const int m; int startX = 0; bool dragging = false;
+    OwnedArray<Slider> sliders; OwnedArray<TextButton> buttons; OwnedArray<ComboBox> combos;
+    OwnedArray<AudioProcessorValueTreeState::SliderAttachment> sa;
+    OwnedArray<AudioProcessorValueTreeState::ComboBoxAttachment> ca;
+};
+
 class Panel : public Component, private Timer
 {
 public:
     explicit Panel (Proc& pr) : p (pr), skin (ImageCache::getFromMemory (BinaryData::skin_png, BinaryData::skin_pngSize))
     {
         setLookAndFeel (&lnf);
-        knob ("gThr", 236, 465, 70);  knob ("gRange", 236, 587, 66);
-        knob ("pIn", 381, 535, 62);   knob ("pDrive", 463, 515, 96);  knob ("pOut", 551, 535, 62);
-        knob ("cPeak", 675, 506, 80); knob ("cGain", 785, 506, 80);
-        knob ("lBoost", 941, 381, 82); knob ("hBoost", 1080, 381, 82);
-        knob ("lCut", 941, 520, 80);   knob ("hCut", 1082, 520, 80);
-        knob ("dThr", 1247, 520, 74);  knob ("dAmt", 1375, 520, 74);
-        knob ("iAmt", 1562, 593, 70);
-        bar ("gThr", { 112, 345, 40, 300 }, Slider::LinearVertical);
-        bar ("dFreq", { 1222, 441, 200, 22 }, Slider::LinearHorizontal);
-        bar ("iCurve", { 1515, 688, 95, 16 }, Slider::LinearHorizontal);
-        const int px[] = { 86, 363, 629, 885, 1199, 1479 };
-        for (int i = 0; i < 6; ++i) click ("on" + String (i), { px[i] - 17, 273, 34, 34 });
-        click ("look", { 210, 662, 54, 27 });
-        click ("limit", { 642, 647, 90, 34 });  click ("limit", { 732, 647, 92, 34 });
-        click ("split", { 1212, 648, 100, 34 }); click ("split", { 1312, 648, 100, 34 });
-        combo ("lFreq", { 895, 625, 95, 32 });   combo ("hFreq", { 1036, 625, 95, 32 });
         setSize (1672, 941);
+        for (int m = 0; m < 7; ++m)
+        {
+            auto* s = strips.add (new Strip (p, skin, m));
+            s->onDrop = [this] (int module, int centre)
+            {
+                auto order = p.getOrder().removeCharacters (String (module));
+                int x = 27, at = 0;
+                for (int i = 0; i < order.length(); ++i)
+                {
+                    const int w = widthOf (order[i] - '0');
+                    if (centre > x + w / 2) at = i + 1;
+                    x += w;
+                }
+                p.setOrder (order.substring (0, at) + String (module) + order.substring (at));
+                place();
+            };
+            addAndMakeVisible (s);
+        }
+        place();
         startTimerHz (30);
     }
     ~Panel() override { setLookAndFeel (nullptr); }
 
     void paint (Graphics& g) override
     {
-        g.drawImage (skin, getLocalBounds().toFloat());
-        patch (g, { 1604, 48, 46, 40 }, 0xff070d1c);   // logo ajeno
-        // bombilla
-        g.setGradientFill (ColourGradient (Colour (0xffffb23c).withAlpha (0.85f * glow), 838, 85,
-                                           Colours::transparentBlack, 838 + 80 + 90 * glow, 85, true));
-        g.fillEllipse (668, -85, 340, 340);
-        g.setColour (Colours::black.withAlpha (0.6f * (1 - glow))); g.fillEllipse (792, 20, 92, 112);
-
-        text (g, String (p.v ("gThr"), 1) + " dB", { 192, 503, 88, 28 }, 0xff0b1426);
-        text (g, String (p.v ("gRange"), 1) + " dB", { 192, 624, 88, 28 }, 0xff0b1426);
-        patch (g, { 112, 340, 40, 306 }, 0xff08101f);
-        const float ty = 640 - (p.v ("gThr") + 80) / 80 * 290;
-        g.setColour (Colour (0xff25c8ff)); g.fillRoundedRectangle (124, ty, 16, 642 - ty, 7);
-        g.setColour (Colour (0xffd5dae0)); g.fillRoundedRectangle (116, ty - 12, 32, 24, 5);
-        patch (g, { 210, 662, 54, 27 }, 0xff0f2038);
-        pill (g, { 212, 665, 48, 22 }, p.v ("look") > 0.5f);
-
-        
-        text (g, "IN", { 351, 572, 60, 22 }, 0); text (g, "DRIVE", { 428, 580, 70, 22 }, 0); text (g, "OUT", { 521, 572, 60, 22 }, 0);
-        vu (g, { 368, 327, 200, 108 }, (p.preLevel + 40) / 40, "OUTPUT");
-        vu (g, { 630, 325, 200, 108 }, 1 - p.grComp / 20, "GAIN RED.");
-
-        
-        g.setColour (Colours::black); g.setFont (FontOptions (17.0f));
-        g.drawText ("Peak Red. " + String (p.v ("cPeak"), 0), 618, 565, 116, 40, Justification::centred);
-        g.drawText ("Gain " + String (p.v ("cGain"), 1), 736, 565, 100, 40, Justification::centred);
-                segment (g, { 640, 646, 188, 36 }, "Limit", "Compress", p.v ("limit") < 0.5f, 0xffe8a830);
-
-        const char* eq[] = { "Low Boost", "High Boost", "Low Atten", "High Atten" };
-        for (int i = 0; i < 4; ++i)
-        {
-            const int cx = i % 2 ? 1081 : 941, y = i < 2 ? 430 : 570;
-            text (g, eq[i], { cx - 66, y, 132, 30 }, 0);
-        }
-        
-
-        // de-esser: curva en vivo
-        patch (g, { 1224, 330, 196, 106 }, 0xff08101f);
-        const float fx = 1224 + (p.v ("dFreq") - 2000) / 10000 * 196, dip = 342 + jmin (18.0f, p.grDess.load()) * 4.5f;
-        Path c; c.startNewSubPath (1224, 342); c.cubicTo (fx - 35, 342, fx - 18, dip, fx, dip); c.cubicTo (fx + 18, dip, fx + 35, 350, 1420, 350);
-        g.setColour (Colour (0xff25c8ff)); g.strokePath (c, PathStrokeType (2.5f)); g.fillEllipse (fx - 8, dip - 8, 16, 16);
-        text (g, "Freq " + String (p.v ("dFreq"), 0) + " Hz", { 1215, 463, 214, 20 }, 0xff0b1730);
-        text (g, String (p.v ("dThr"), 1) + " dB", { 1200, 592, 96, 26 }, 0xff10213a);
-        text (g, String (roundToInt (p.v ("dAmt"))) + "%", { 1330, 592, 90, 26 }, 0xff10213a);
-                segment (g, { 1210, 647, 204, 36 }, "Wide", "Split", p.v ("split") > 0.5f, 0xff1670b0);
-
-        patch (g, { 1565, 342, 22, 200 }, 0xff08101f);
-        const float h = jlimit (0.0f, 1.0f, (jmax (shownL, shownR) + 30) / 30) * 196;
-        g.setColour (Colour (0xff35d0ff)); g.fillRect (1567.0f, 540 - h, 18.0f, h);
-        text (g, String (roundToInt (p.v ("iAmt"))) + "%", { 1522, 662, 80, 25 }, 0xff0b1426);
-
-        led (g, 756, shownL); led (g, 839, shownR);
-
-        const int mx[] = { 58, 340, 612, 866, 1176, 1463 }, mw[] = { 262, 252, 232, 286, 262, 160 };
-        for (int i = 0; i < 6; ++i)
-            if (p.v ("on" + String (i)) < 0.5f)
-            {
-                g.setColour (Colours::black.withAlpha (0.55f));
-                g.fillRect (mx[i], 312, mw[i], 390);
-                g.fillEllipse (Rectangle<float> (34, 34).withCentre ({ i == 0 ? 86.0f : i == 1 ? 363.0f : i == 2 ? 629.0f : i == 3 ? 885.0f : i == 4 ? 1199.0f : 1479.0f, 290.0f }));
-            }
+        g.setImageResamplingQuality (Graphics::highResamplingQuality);
+        g.drawImageAt (skin, 0, 0);
+        g.setGradientFill (ColourGradient (Colour (0xffffc24a).withAlpha (glow), 858, 80,
+                                           Colours::transparentBlack, 858 + 90 + 230 * glow, 80, true));
+        g.fillEllipse (538, -240, 640, 640);
+        g.setColour (Colours::white.withAlpha (0.8f * glow * glow)); g.fillEllipse (838, 44, 40, 48);
+        g.setColour (Colours::black.withAlpha (0.55f * (1 - glow))); g.fillEllipse (818, 25, 80, 100);
+        segment (g, { 562, 52, 184, 62 }, "ON", "OFF", p.v ("power") < 0.5f, 0xff22b8f0);
+        const auto order = p.getOrder();
+        if (order != "0123465")   // pestanas en el nuevo orden
+            for (int i = 0; i < 7; ++i)
+                box (g, { 40 + i * 229, 168, 222, 58 }, moduleNames[order[i] - '0'], 0xff0c1c3a);
+        led (g, 737, shownL); led (g, 828, shownR);
+    }
+    void mouseUp (const MouseEvent& e) override
+    {
+        if (Rectangle<int> (562, 52, 184, 62).contains (e.getPosition()))
+            p.state.getParameter ("power")->setValueNotifyingHost (e.x < 654 ? 1.0f : 0.0f);
     }
 
 private:
-    static void patch (Graphics& g, Rectangle<int> r, uint32 col) { g.setColour (Colour (col)); g.fillRoundedRectangle (r.toFloat(), 5); }
-    static void text (Graphics& g, const String& s, Rectangle<int> r, uint32 back)
+    void place()
     {
-        if (back != 0) { g.setColour (Colour (back)); g.fillRoundedRectangle (r.toFloat(), r.getHeight() * 0.5f); }
-        g.setColour (Colours::white); g.setFont (FontOptions (18.0f)); g.drawText (s, r, Justification::centred);
-    }
-    static void segment (Graphics& g, Rectangle<int> r, const String& left, const String& right, bool rightOn, uint32 col)
-    {
-        g.setColour (Colour (0xff0d1a2e)); g.fillRoundedRectangle (r.toFloat(), r.getHeight() * 0.5f);
-        auto half = r.withWidth (r.getWidth() / 2).translated (rightOn ? r.getWidth() / 2 : 0, 0).reduced (3);
-        g.setColour (Colour (col)); g.fillRoundedRectangle (half.toFloat(), half.getHeight() * 0.5f);
-        g.setColour (Colours::white); g.setFont (FontOptions (18.0f));
-        g.drawText (left, r.withWidth (r.getWidth() / 2), Justification::centred);
-        g.drawText (right, r.withTrimmedLeft (r.getWidth() / 2), Justification::centred);
-    }
-    static void pill (Graphics& g, Rectangle<float> r, bool on)
-    {
-        g.setColour (Colour (on ? 0xff25b8ff : 0xff39414e)); g.fillRoundedRectangle (r, 11);
-        g.setColour (Colours::white); g.fillEllipse (on ? r.getRight() - 20 : r.getX() + 2, r.getY() + 2, 18, 18);
-    }
-    static void vu (Graphics& g, Rectangle<float> r, float value, const String& name)
-    {
-        g.setGradientFill (ColourGradient (Colour (0xfffbe3b4), r.getCentreX(), r.getBottom(), Colour (0xffe2b474), r.getX(), r.getY(), true));
-        g.fillRoundedRectangle (r, 4);
-        const Point<float> c (r.getCentreX(), r.getBottom() + 22);
-        for (int i = 0; i <= 10; ++i)
+        const auto order = p.getOrder();
+        int x = 27;
+        for (int i = 0; i < 7; ++i)
         {
-            const float a = -0.85f + i * 0.17f;
-            g.setColour (i > 7 ? Colours::darkred : Colours::black);
-            g.drawLine ({ c.getPointOnCircumference (98, a), c.getPointOnCircumference (i % 2 ? 105.0f : 111.0f, a) }, 1.5f);
+            const int m = order[i] - '0';
+            strips[m]->setTopLeftPosition (x, top); x += widthOf (m);
         }
-        g.setColour (Colours::black); g.setFont (FontOptions (15.0f, Font::bold));
-        g.drawText (name, r.withTrimmedTop (r.getHeight() - 38).withHeight (20), Justification::centred);
-        const float a = -0.85f + 1.7f * jlimit (0.0f, 1.0f, value);
-        g.drawLine ({ c.getPointOnCircumference (26, a), c.getPointOnCircumference (110, a) }, 2.5f);
-    }
-    // posiciones de la escala dBFS dibujada en la imagen
-    static float dbAt (float x)
-    {
-        static const float px[] = {122,246,381,501,620,726,836,943,1030,1113,1195,1276,1350,1473,1598};
-        static const float db[] = {-48,-36,-30,-24,-15,-12,-9,-6,-4,-3,-2,-1,0,3,6};
-        int i = 1; while (i < 14 && x > px[i]) ++i;
-        return jmap (x, px[i-1], px[i], db[i-1], db[i]);
     }
     static void led (Graphics& g, int y, float level)
     {
-        patch (g, { 119, y - 2, 1484, 45 }, 0xff070d1a);
-        for (int x = 122; x < 1595; x += 18)
+        static const float px[] = {120,250,383,502,618,731,842,947,1039,1121,1204,1282,1362,1478,1604};
+        static const float db[] = {-48,-36,-30,-24,-15,-12,-9,-6,-4,-3,-2,-1,0,3,6};
+        g.setColour (Colour (0xff070d1a)); g.fillRect (112, y - 2, 1494, 50);
+        for (int x = 114, i = 1; x < 1600; x += 18)
         {
-            const float d = dbAt ((float) x);
-            const Colour c = d < -18 ? Colour (0xff45e03a) : d < -6 ? Colour (0xffffd12e) : d < 0 ? Colour (0xffff7a1c) : Colour (0xffff2a2a);
-            g.setColour (level >= d ? c : c.withAlpha (0.16f));
-            g.fillRect (x, y, 13, 41);
+            while (i < 14 && (float) x > px[i]) ++i;
+            const float d = jmap ((float) x, px[i-1], px[i], db[i-1], db[i]);
+            const Colour c (d < -18 ? 0xff45e03a : d < -6 ? 0xffffd12e : d < 0 ? 0xffff7a1c : 0xffff2a2a);
+            g.setColour (level >= d ? c : c.withAlpha (0.16f)); g.fillRect (x, y, 13, 46);
         }
-    }
-    void knob (const char* id, int cx, int cy, int size)
-    {
-        auto* s = sliders.add (new Slider (Slider::RotaryHorizontalVerticalDrag, Slider::NoTextBox));
-        add (s, id, { cx - size / 2, cy - size / 2, size, size });
-    }
-    // deslizadores invisibles: el dibujo lo hace paint()
-    void bar (const char* id, Rectangle<int> r, Slider::SliderStyle style)
-    {
-        auto* s = sliders.add (new Slider (style, Slider::NoTextBox));
-        if (String (id) != "iCurve") s->setAlpha (0.0f);
-        add (s, id, r);
-    }
-    void add (Slider* s, const char* id, Rectangle<int> r)
-    {
-        s->setBounds (r); addAndMakeVisible (s);
-        sa.add (new AudioProcessorValueTreeState::SliderAttachment (p.state, id, *s));
-    }
-    void click (const String& id, Rectangle<int> r)
-    {
-        auto* b = buttons.add (new TextButton());
-        b->setAlpha (0.0f); b->setBounds (r); addAndMakeVisible (b);
-        const bool radio = id == "limit" || id == "split";
-        const bool value = radio && (id == "limit" ? r.getX() < 700 : r.getX() > 1300);
-        b->onClick = [this, id, radio, value]
-        {
-            auto* par = p.state.getParameter (id);
-            par->beginChangeGesture();
-            par->setValueNotifyingHost (radio ? (value ? 1.0f : 0.0f) : (par->getValue() > 0.5f ? 0.0f : 1.0f));
-            par->endChangeGesture();
-        };
-    }
-    void combo (const String& id, Rectangle<int> r)
-    {
-        auto* c = combos.add (new ComboBox());
-        c->addItemList (static_cast<AudioParameterChoice*> (p.state.getParameter (id))->choices, 1);
-        c->setBounds (r); addAndMakeVisible (c);
-        ca.add (new AudioProcessorValueTreeState::ComboBoxAttachment (p.state, id, *c));
     }
     void timerCallback() override
     {
         shownL = jmax (p.outL.load(), shownL - 1.2f);
         shownR = jmax (p.outR.load(), shownR - 1.2f);
-        auto on = [this] (int i) { return p.v ("on" + String (i)); };
-        const float amount = on (0) * p.grGate / 60 + on (1) * p.v ("pDrive") / 60 + p.grComp / 20
-                           + on (3) * (p.v ("lBoost") + p.v ("lCut") + p.v ("hBoost") + p.v ("hCut")) / 40
-                           + p.grDess / 30 + on (5) * p.v ("iAmt") / 250;
-        glow += 0.25f * (jlimit (0.0f, 1.0f, amount) - glow);
+        float sum = 0; int i = 1;
+        for (auto* q : p.getParameters()) sum += q->getValue() * (float) i++;
+        if (std::abs (sum - last) > 0.0001f && last >= 0) flash = 1.0f;   // destello al mover un control
+        last = sum; flash *= 0.93f;
+        const float work = (p.grGate / 30 + p.grComp / 8 + p.grDess / 8)
+                         + p.v ("pDrive") / 30 + (p.v ("aMid") + p.v ("aHigh")) / 250 + p.v ("iAmt") / 200
+                         + (p.v ("lBoost") + p.v ("hBoost")) / 15;
+        const float audio = jlimit (0.0f, 1.0f, (shownL + 36) / 36);
+        const float target = p.v ("power") < 0.5f ? 0.0f : jmin (1.0f, jmax (flash, 0.15f + 0.4f * jmin (1.0f, work) + 0.55f * audio));
+        glow += 0.5f * (target - glow);
+        if (p.getOrder() != shownOrder) { shownOrder = p.getOrder(); place(); }
         repaint();
     }
 
-    Proc& p; Image skin; Look lnf; float glow = 0, shownL = -60, shownR = -60;
-    OwnedArray<Slider> sliders; OwnedArray<TextButton> buttons; OwnedArray<ComboBox> combos;
-    OwnedArray<AudioProcessorValueTreeState::SliderAttachment> sa;
-    OwnedArray<AudioProcessorValueTreeState::ComboBoxAttachment> ca;
+    Proc& p; Image skin; Look lnf; float glow = 0, flash = 0, last = -1, shownL = -60, shownR = -60;
+    String shownOrder; OwnedArray<Strip> strips;
 };
 
 class Editor : public AudioProcessorEditor
@@ -503,9 +605,12 @@ public:
     explicit Editor (Proc& p) : AudioProcessorEditor (p), panel (p)
     {
         addAndMakeVisible (panel);
-        panel.setTransform (AffineTransform::scale (0.75f));
-        setSize (1254, 706);
+        setResizable (true, true);
+        getConstrainer()->setFixedAspectRatio (1672.0 / 941.0);
+        setResizeLimits (1003, 564, 1672, 941);
+        setSize (1504, 846);
     }
+    void resized() override { panel.setTransform (AffineTransform::scale ((float) getWidth() / 1672.0f)); }
 private:
     Panel panel;
 };
