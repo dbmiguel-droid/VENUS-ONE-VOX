@@ -365,7 +365,7 @@ static void segment (Graphics& g, Rectangle<int> r, const String& a, const Strin
     box (g, r.withWidth (r.getWidth() / 2), a, 0);
     box (g, r.withTrimmedLeft (r.getWidth() / 2), b, 0);
 }
-static void vu (Graphics& g, Rectangle<float> r, float value)
+static void vu (Graphics& g, Rectangle<float> r, float value, float lo, float hi, const String& unit)
 {
     g.setColour (Colour (0xfff8dcaa)); g.fillRoundedRectangle (r, 4);
     const Point<float> c (r.getCentreX(), r.getBottom() + 22);
@@ -374,7 +374,13 @@ static void vu (Graphics& g, Rectangle<float> r, float value)
         g.setColour (i > 7 ? Colours::darkred : Colours::black);
         g.drawLine ({ c.getPointOnCircumference (95, -0.8f + i * 0.16f), c.getPointOnCircumference (108, -0.8f + i * 0.16f) }, 2);
     }
-    g.setColour (Colours::black);
+    g.setColour (Colours::black); g.setFont (FontOptions (13.0f, Font::bold));
+    for (int i = 0; i <= 10; i += 2)
+    {
+        const auto t = c.getPointOnCircumference (82, -0.8f + i * 0.16f);
+        g.drawText (String (roundToInt (lo + (hi - lo) * i / 10)), Rectangle<float> (30, 16).withCentre (t), Justification::centred);
+    }
+    g.drawText (unit, r.withTrimmedTop (r.getHeight() - 24), Justification::centred);
     const float a = -0.8f + 1.6f * jlimit (0.0f, 1.0f, value);
     g.drawLine ({ c.getPointOnCircumference (26, a), c.getPointOnCircumference (108, a) }, 2.5f);
 }
@@ -396,8 +402,8 @@ public:
             case 3: knob ("lBoost", 820, 363, 76); knob ("hBoost", 926, 363, 76); knob ("lCut", 820, 500, 76); knob ("hCut", 927, 500, 76);
                     combo ("lFreq", { 778, 612, 90, 32 }); combo ("hFreq", { 882, 612, 90, 32 }); break;
             case 4: knob ("dThr", 1056, 494, 72); knob ("dAmt", 1167, 494, 72);
-                    slider ("dFreq", { 1036, 422, 174, 26 }, Slider::LinearHorizontal, true); click ("split", { 1024, 625, 176, 42 }); break;
-            case 5: knob ("iAmt", 1569, 580, 72); slider ("iCurve", { 1522, 682, 96, 14 }, Slider::LinearHorizontal, false); break;
+                    slider ("dFreq", { 1040, 320, 166, 120 }, Slider::LinearHorizontal, true); click ("split", { 1024, 625, 176, 42 }); break;
+            case 5: knob ("iAmt", 1569, 580, 72); slider ("iCurve", { 1522, 678, 96, 12 }, Slider::LinearHorizontal, false); break;
             default: knob ("aMid", 1345, 489, 112); slider ("aHigh", { 1262, 666, 166, 20 }, Slider::LinearHorizontal, false);
                     click ("dyn", { 1253, 617, 184, 42 }); break;
         }
@@ -424,12 +430,13 @@ public:
         }
         else if (m == 1)
         {
-            vu (g, { 315, 312, 190, 100 }, (p.preLevel + 40) / 40);
+            vu (g, { 315, 312, 190, 100 }, (p.preLevel + 40) / 40, -40, 0, "OUT dB");
+            box (g, { 300, 580, 58, 22 }, num ("pIn"), 0); box (g, { 370, 584, 74, 22 }, num ("pDrive"), 0); box (g, { 460, 580, 58, 22 }, num ("pOut"), 0);
             box (g, { 300, 552, 58, 24 }, "IN", 0); box (g, { 370, 556, 74, 24 }, "DRIVE", 0); box (g, { 460, 552, 58, 24 }, "OUT", 0);
         }
         else if (m == 2)
         {
-            vu (g, { 556, 312, 175, 100 }, 1 - p.grComp / 20);
+            vu (g, { 556, 312, 175, 100 }, 1 - p.grComp / 20, 20, 0, "GR dB");
             box (g, { 545, 538, 104, 22 }, "Peak Red.", 0, 0xff101010); box (g, { 545, 562, 104, 22 }, String (roundToInt (p.v ("cPeak"))), 0, 0xff101010);
             box (g, { 652, 538, 90, 22 }, "Gain", 0, 0xff101010); box (g, { 652, 562, 90, 22 }, num ("cGain"), 0, 0xff101010);
             segment (g, { 558, 622, 174, 40 }, "Limit", "Comp", p.v ("limit") < 0.5f, 0xffd89018);
@@ -438,6 +445,8 @@ public:
         {
             const char* n[] = { "Low", "High", "Low Cut", "High Cut" };
             for (int i = 0; i < 4; ++i) box (g, { i % 2 ? 877 : 772, i < 2 ? 410 : 546, 100, 26 }, n[i], 0);
+            const char* id[] = { "lBoost", "hBoost", "lCut", "hCut" };
+            for (int i = 0; i < 4; ++i) box (g, { i % 2 ? 877 : 772, i < 2 ? 436 : 572, 100, 22 }, num (id[i]), 0);
         }
         else if (m == 4)
         {
@@ -445,7 +454,8 @@ public:
             const float fx = 1040 + (p.v ("dFreq") - 2000) / 10000 * 166, dip = 326 + p.grDess * 4.5f;
             Path c; c.startNewSubPath (1040, 326); c.quadraticTo (fx - 12, 326, fx, dip); c.quadraticTo (fx + 12, 326, 1206, 326);
             g.setColour (Colour (0xff25c8ff)); g.strokePath (c, PathStrokeType (2.5f)); g.fillEllipse (fx - 6, dip - 6, 12, 12);
-            box (g, { 1036, 422, 174, 26 }, String (roundToInt (p.v ("dFreq"))) + " Hz", 0xff0b1730);
+            box (g, { 1040, 386, 166, 26 }, "< " + String (roundToInt (p.v ("dFreq"))) + " Hz >", 0);
+            box (g, { 1040, 354, 166, 22 }, "GR " + String (p.grDess.load(), 1) + " dB", 0);
             box (g, { 1012, 570, 90, 28 }, num ("dThr") + " dB", 0xff10213a); box (g, { 1124, 570, 88, 28 }, pct ("dAmt"), 0xff10213a);
             segment (g, { 1024, 625, 176, 42 }, "Wide", "Split", p.v ("split") > 0.5f, 0xff1670b0);
         }
@@ -513,6 +523,7 @@ public:
             auto* s = strips.add (new Strip (p, skin, m));
             s->onDrop = [this] (int module, int centre)
             {
+                if (solo >= 0) { place(); return; }
                 auto order = p.getOrder().removeCharacters (String (module));
                 int x = 27, at = 0;
                 for (int i = 0; i < order.length(); ++i)
@@ -535,25 +546,49 @@ public:
     {
         g.setImageResamplingQuality (Graphics::highResamplingQuality);
         g.drawImageAt (skin, 0, 0);
-        g.setGradientFill (ColourGradient (Colour (0xffffc24a).withAlpha (glow), 858, 80,
+        g.setGradientFill (ColourGradient (Colour (0xffffc24a).withAlpha (0.85f * glow), 858, 80,
                                            Colours::transparentBlack, 858 + 90 + 230 * glow, 80, true));
         g.fillEllipse (538, -240, 640, 640);
-        g.setColour (Colours::white.withAlpha (0.8f * glow * glow)); g.fillEllipse (838, 44, 40, 48);
+        g.setOpacity (0.7f); g.drawImage (skin, 822, 30, 72, 122, 822, 30, 72, 122); g.setOpacity (1.0f);
         g.setColour (Colours::black.withAlpha (0.55f * (1 - glow))); g.fillEllipse (818, 25, 80, 100);
         segment (g, { 562, 52, 184, 62 }, "ON", "OFF", p.v ("power") < 0.5f, 0xff22b8f0);
         const auto order = p.getOrder();
+        if (solo >= 0)
+        {
+            g.setColour (Colour (0xff050d22)); g.fillRoundedRectangle (22, 240, 1630, 462, 14);
+        }
         if (order != "0123465")   // pestanas en el nuevo orden
             for (int i = 0; i < 7; ++i)
                 box (g, { 40 + i * 229, 168, 222, 58 }, moduleNames[order[i] - '0'], 0xff0c1c3a);
+        for (int i = 0; i < 7; ++i)
+            if (order[i] - '0' == solo)
+            {
+                g.setColour (Colour (0xff4fe0ff)); g.drawRoundedRectangle (tab (i).toFloat(), 18, 4);
+            }
         led (g, 737, shownL); led (g, 828, shownR);
     }
     void mouseUp (const MouseEvent& e) override
     {
+        for (int i = 0; i < 7; ++i)
+            if (tab (i).contains (e.getPosition()))
+            {
+                const int m = p.getOrder()[i] - '0';
+                solo = solo == m ? -1 : m;   // otro clic: vuelven todos
+                place(); repaint();
+                return;
+            }
         if (Rectangle<int> (562, 52, 184, 62).contains (e.getPosition()))
             p.state.getParameter ("power")->setValueNotifyingHost (e.x < 654 ? 1.0f : 0.0f);
     }
 
 private:
+    int solo = -1;
+    Rectangle<int> tab (int i) const
+    {
+        static const int x[] = { 40, 318, 534, 752, 950, 1167, 1422, 1642 };
+        if (p.getOrder() != "0123465") return { 40 + i * 229, 168, 222, 58 };
+        return { x[i], 165, x[i + 1] - x[i] - 4, 66 };
+    }
     void place()
     {
         const auto order = p.getOrder();
@@ -561,7 +596,8 @@ private:
         for (int i = 0; i < 7; ++i)
         {
             const int m = order[i] - '0';
-            strips[m]->setTopLeftPosition (x, top); x += widthOf (m);
+            strips[m]->setVisible (solo < 0 || solo == m);
+            strips[m]->setTopLeftPosition (solo == m ? 836 - widthOf (m) / 2 : x, top); x += widthOf (m);
         }
     }
     static void led (Graphics& g, int y, float level)
